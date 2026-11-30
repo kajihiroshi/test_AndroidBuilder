@@ -33,6 +33,7 @@ jobs:
           $ap = Get-ChildItem D:\Unity -Directory -Recurse -Filter AndroidPlayer | Select-Object -First 1
           $sb = [System.Text.StringBuilder]::new()
           [void]$sb.AppendLine("AndroidPlayer: $($ap.FullName)")
+          $skipBefore = $true
           [void]$sb.AppendLine("== Top level + Tools ==")
           Get-ChildItem $ap.FullName | ForEach-Object { [void]$sb.AppendLine("  $($_.Name)") }
           Get-ChildItem "$($ap.FullName)\Tools" -ErrorAction SilentlyContinue | ForEach-Object { [void]$sb.AppendLine("  Tools\$($_.Name)") }
@@ -43,7 +44,7 @@ jobs:
           $templates = Get-ChildItem "$($ap.FullName)\Tools\GradleTemplates" -Recurse -File |
             Where-Object { $_.Extension -in '.gradle','.properties','.toml','.pro','.txt','.xml' }
           [void]$sb.AppendLine(($templates | ForEach-Object { $_.Name }) -join ', ')
-          foreach ($t in $templates) {
+          foreach ($t in $templates | Where-Object { -not $skipBefore }) {
             [void]$sb.AppendLine("----- $($t.FullName.Substring($ap.FullName.Length))")
             [void]$sb.AppendLine((Get-Content $t.FullName -Raw))
           }
@@ -57,6 +58,20 @@ jobs:
             }
           }
           $found | ForEach-Object { [void]$sb.AppendLine("  $_") }
+          [void]$sb.AppendLine("== .aar / .jar files (excluding Tools\gradle) ==")
+          Get-ChildItem $ap.FullName -Recurse -Include *.aar,*.jar -File | Where-Object { $_.FullName -notmatch '\\Tools\\gradle\\' } |
+            ForEach-Object { $_.FullName.Substring($ap.FullName.Length) } | Sort-Object -Unique | ForEach-Object { [void]$sb.AppendLine("  $_") }
+          [void]$sb.AppendLine("== Strings near dependency keywords in DLLs ==")
+          $kw = 'games-activity|games-frame|games-controller|games-text|appcompat|androidx\.core|androidx\.games|constraintlayout|kotlin-stdlib|play:|com\.google\.android\.play|asset-delivery|feature-delivery|review|app-update|implementation '''
+          $ctx = [System.Collections.Generic.SortedSet[string]]::new()
+          Get-ChildItem $ap.FullName -Recurse -Include *.dll -File | ForEach-Object {
+            $s = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($_.FullName))
+            # .NET user strings are UTF-16; keep printable runs that contain a keyword
+            foreach ($m in [regex]::Matches($s, '[\x20-\x7E]{4,200}')) {
+              if ($m.Value -match $kw) { [void]$ctx.Add("$($m.Value)  [$($_.Name)]") }
+            }
+          }
+          $ctx | Select-Object -First 150 | ForEach-Object { [void]$sb.AppendLine("  $_") }
           # Drop comment-only lines and blank lines to keep the output small.
           $text = ($sb.ToString() -split "`r?`n" | Where-Object { $_.Trim() -ne '' -and $_.Trim() -notmatch '^//' }) -join "`n"
           Set-Content D:\probe.txt $text -Encoding utf8
