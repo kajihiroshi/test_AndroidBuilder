@@ -1,8 +1,10 @@
 name: Unity probe
 
 # Installs Unity + Android Build Support on the runner and prints (as run
-# annotations) the Gradle templates, bundled Gradle and the Android Gradle
-# Plugin / library versions Unity uses, so the offline cache can match them.
+# annotations) facts about Unity's Android Gradle setup, so the offline
+# cache can match them. Findings so far (6000.3.28f1): AGP 9.1.1,
+# Gradle 9.3.1, JDK 17, games-frame-pacing 2.1.2; GameActivity needs
+# AppCompat and androidx.core (versions searched for below).
 
 on:
   workflow_dispatch:
@@ -25,60 +27,30 @@ jobs:
           curl.exe -sSfL -o D:\android.exe "$base/TargetSupportInstaller/UnitySetup-Android-Support-for-Editor-$env:UNITY_VERSION.exe"
           Start-Process D:\editor.exe -ArgumentList '/S','/D=D:\Unity' -Wait
           Start-Process D:\android.exe -ArgumentList '/S','/D=D:\Unity' -Wait
-          Get-ChildItem D:\Unity -Directory -Recurse -Depth 3 -Filter AndroidPlayer | Select-Object -ExpandProperty FullName
 
       - name: Collect facts
         shell: pwsh
         run: |
-          $ap = Get-ChildItem D:\Unity -Directory -Recurse -Filter AndroidPlayer | Select-Object -First 1
+          $ap = 'D:\Unity\Editor\Data\PlaybackEngines\AndroidPlayer'
           $sb = [System.Text.StringBuilder]::new()
-          [void]$sb.AppendLine("AndroidPlayer: $($ap.FullName)")
-          $skipBefore = $true
-          [void]$sb.AppendLine("== Top level + Tools ==")
-          Get-ChildItem $ap.FullName | ForEach-Object { [void]$sb.AppendLine("  $($_.Name)") }
-          Get-ChildItem "$($ap.FullName)\Tools" -ErrorAction SilentlyContinue | ForEach-Object { [void]$sb.AppendLine("  Tools\$($_.Name)") }
-          [void]$sb.AppendLine("== Gradle jars ==")
-          Get-ChildItem $ap.FullName -Recurse -Filter 'gradle-launcher-*.jar' | ForEach-Object { [void]$sb.AppendLine("  $($_.FullName)") }
-          Get-ChildItem $ap.FullName -Recurse -Filter 'gradle-wrapper*.jar' | ForEach-Object { [void]$sb.AppendLine("  $($_.FullName)") }
-          [void]$sb.AppendLine("== Template files ==")
-          $templates = Get-ChildItem "$($ap.FullName)\Tools\GradleTemplates" -Recurse -File |
-            Where-Object { $_.Extension -in '.gradle','.properties','.toml','.pro','.txt','.xml' }
-          [void]$sb.AppendLine(($templates | ForEach-Object { $_.Name }) -join ', ')
-          foreach ($t in $templates | Where-Object { -not $skipBefore }) {
-            [void]$sb.AppendLine("----- $($t.FullName.Substring($ap.FullName.Length))")
-            [void]$sb.AppendLine((Get-Content $t.FullName -Raw))
-          }
-          [void]$sb.AppendLine("== Maven coordinates / versions found in DLLs ==")
-          $rx = '(androidx|com\.android|com\.google|org\.jetbrains|com\.unity3d)[\w.\-]*:[\w.\-]+:[\w.\-]+|com\.android\.tools\.build:gradle[\w:.\-]*|gradle-\d+\.\d+(\.\d+)?|agpVersion[^\x00]{0,40}'
+          [void]$sb.AppendLine("== Source\GameActivity ==")
+          Get-ChildItem "$ap\Source\GameActivity" -Recurse -File | Select-Object -First 40 |
+            ForEach-Object { [void]$sb.AppendLine("  $($_.FullName.Substring($ap.Length)) ($($_.Length))") }
+          Get-ChildItem "$ap\Source\GameActivity" -Recurse -File -Include *.gradle,*.kts,*.toml,*.properties,*.json,*.txt |
+            Select-Object -First 5 | ForEach-Object { [void]$sb.AppendLine("----- $($_.Name)"); [void]$sb.AppendLine((Get-Content $_.FullName -Raw)) }
+          [void]$sb.AppendLine("== androidx / appcompat strings in editor binaries ==")
+          $rx = '(androidx\.[a-z0-9.]+:[a-z0-9-]+(:[0-9][\w.\-]*)?)|appcompat[\w.:\-]*|games-activity[\w.:\-]*'
           $found = [System.Collections.Generic.SortedSet[string]]::new()
-          Get-ChildItem $ap.FullName -Recurse -Include *.dll,*.json,*.xml,*.txt,*.properties -File | ForEach-Object {
-            $bytes = [IO.File]::ReadAllBytes($_.FullName)
-            foreach ($enc in [Text.Encoding]::Unicode, [Text.Encoding]::ASCII) {
-              foreach ($m in [regex]::Matches($enc.GetString($bytes), $rx)) { [void]$found.Add("$($m.Value)  [$($_.Name)]") }
+          $files = @(Get-ChildItem -Path D:\Unity\Editor\* -File -Include *.exe,*.dll) +
+                   @(Get-ChildItem $ap -Recurse -File -Include *.dll,*.exe,*.so,*.java,*.xml,*.json,*.txt,*.cmake)
+          foreach ($f in $files) {
+            $bytes = [IO.File]::ReadAllBytes($f.FullName)
+            foreach ($enc in [Text.Encoding]::ASCII, [Text.Encoding]::Unicode) {
+              foreach ($m in [regex]::Matches($enc.GetString($bytes), $rx)) { [void]$found.Add("$($m.Value)  [$($f.Name)]") }
             }
           }
-          $found | ForEach-Object { [void]$sb.AppendLine("  $_") }
-          [void]$sb.AppendLine("== .aar / .jar files (excluding Tools\gradle) ==")
-          Get-ChildItem $ap.FullName -Recurse -Include *.aar,*.jar -File | Where-Object { $_.FullName -notmatch '\\Tools\\gradle\\' } |
-            ForEach-Object { $_.FullName.Substring($ap.FullName.Length) } | Sort-Object -Unique | ForEach-Object { [void]$sb.AppendLine("  $_") }
-          [void]$sb.AppendLine("== Files/folders named like GameActivity / games / androidx ==")
-          Get-ChildItem $ap.FullName -Recurse | Where-Object { $_.Name -match 'GameActivity|games|androidx|appcompat|prefab' } |
-            Select-Object -First 60 | ForEach-Object { [void]$sb.AppendLine("  $($_.FullName.Substring($ap.FullName.Length))") }
-          [void]$sb.AppendLine("== Strings near dependency keywords in DLLs ==")
-          $kw = 'games-activity|games-frame|games-controller|games-text|appcompat|androidx\.core|androidx\.games|constraintlayout|kotlin-stdlib|kotlin\.android|com\.google\.android\.play|asset-delivery|implementation ''|GameActivity.*\d+\.\d+|(kotlin|Kotlin)[^ ]{0,20}\d+\.\d+\.\d+'
-          $ctx = [System.Collections.Generic.SortedSet[string]]::new()
-          Get-ChildItem D:\Unity\Editor\Data -Recurse -Include *.dll,*.exe,*.json,*.txt,*.xml,*.gradle,*.properties,*.kts,*.toml,*.java,*.cs -File |
-            Where-Object { $_.Length -lt 200MB -and $_.FullName -notmatch '\\Tools\\gradle\\|\\Resources\\|\\Documentation\\' } | ForEach-Object {
-            $bytes = [IO.File]::ReadAllBytes($_.FullName)
-            $s = [Text.Encoding]::Unicode.GetString($bytes) + "`n" + [Text.Encoding]::ASCII.GetString($bytes)
-            # .NET user strings are UTF-16; keep printable runs that contain a keyword
-            foreach ($m in [regex]::Matches($s, '[\x20-\x7E]{4,200}')) {
-              if ($m.Value -match $kw) { [void]$ctx.Add("$($m.Value)  [$($_.Name)]") }
-            }
-          }
-          $ctx | Select-Object -First 150 | ForEach-Object { [void]$sb.AppendLine("  $_") }
-          # Drop comment-only lines and blank lines to keep the output small.
-          $text = ($sb.ToString() -split "`r?`n" | Where-Object { $_.Trim() -ne '' -and $_.Trim() -notmatch '^//' }) -join "`n"
+          $found | Select-Object -First 120 | ForEach-Object { [void]$sb.AppendLine("  $_") }
+          $text = ($sb.ToString() -split "`r?`n" | Where-Object { $_.Trim() -ne '' }) -join "`n"
           Set-Content D:\probe.txt $text -Encoding utf8
 
       # Annotations are cut at ~4 KB and limited to 10 per step, so emit in several steps.
@@ -97,11 +69,3 @@ jobs:
         shell: pwsh
         run: *emit
         env: { EMIT_STEP: 1 }
-      - name: Emit 3
-        shell: pwsh
-        run: *emit
-        env: { EMIT_STEP: 2 }
-      - name: Emit 4
-        shell: pwsh
-        run: *emit
-        env: { EMIT_STEP: 3 }
