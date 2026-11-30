@@ -64,20 +64,40 @@ jobs:
         env:
           ANDROID_HOME: ${{ env.OFFLINE_SDK }}
           ANDROID_SDK_ROOT: ${{ env.OFFLINE_SDK }}
-        run: gradle downloadAll --no-daemon --no-configuration-cache --stacktrace
+        run: |
+          set +e
+          gradle downloadAll --no-daemon --no-configuration-cache --stacktrace > ../downloadAll.log 2>&1
+          code=$?
+          cat ../downloadAll.log
+          # Summarise as a run annotation (readable without signing in).
+          summary=$(grep -E "^(Declared:|FAILED:)|What went wrong|^e: |^> |Could not|BUILD (SUCCESSFUL|FAILED)" ../downloadAll.log | head -60)
+          summary="${summary//'%'/'%25'}"; summary="${summary//$'\n'/'%0A'}"
+          echo "::notice title=downloadAll exit $code::$summary"
+          exit $code
 
       - name: Package
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           New-Item -ItemType Directory -Force D:\out | Out-Null
-          7z a -tzip -mx=5 D:\out\offline-sdk.zip "$env:OFFLINE_SDK\*"
-          Get-ChildItem "$env:GRADLE_USER_HOME\caches\modules-2" -Recurse -Include *.lock,gc.properties | Remove-Item -Force
+          $cache = "$env:GRADLE_USER_HOME\caches"
+          Get-ChildItem "$cache\modules-2" -Recurse -Include *.lock,gc.properties -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+          $inputs = @("$cache\modules-2")
           if (Test-Path offline-deps\build\offline-versions.txt) {
             Copy-Item offline-deps\build\offline-versions.txt D:\out\offline-versions.txt
-            Copy-Item offline-deps\build\offline-versions.txt "$env:GRADLE_USER_HOME\caches\offline-versions.txt"
+            Copy-Item offline-deps\build\offline-versions.txt "$cache\offline-versions.txt"
+            $inputs += "$cache\offline-versions.txt"
           }
-          7z a -tzip -mx=5 D:\out\offline-gradle-cache.zip "$env:GRADLE_USER_HOME\caches\modules-2" "$env:GRADLE_USER_HOME\caches\offline-versions.txt"
-          Get-ChildItem D:\out | Format-Table Name, Length
+          # -ssw: also add files another process still has open. 7z exit 1 = warnings only.
+          7z a -tzip -mx=5 -ssw D:\out\offline-sdk.zip "$env:OFFLINE_SDK\*" | Select-Object -Last 5
+          $c1 = $LASTEXITCODE
+          7z a -tzip -mx=5 -ssw D:\out\offline-gradle-cache.zip @inputs | Select-Object -Last 5
+          $c2 = $LASTEXITCODE
+          $sizes = (Get-ChildItem D:\out | ForEach-Object { "$($_.Name)=$([math]::Round($_.Length/1MB))MB" }) -join ' '
+          Write-Output "::notice title=Package::7z exit sdk=$c1 cache=$c2; $sizes"
+          if ($c1 -gt 1 -or $c2 -gt 1) { exit 1 }
+          exit 0
 
       - uses: actions/upload-artifact@v4
         with:
