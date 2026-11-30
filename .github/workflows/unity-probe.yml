@@ -61,11 +61,16 @@ jobs:
           [void]$sb.AppendLine("== .aar / .jar files (excluding Tools\gradle) ==")
           Get-ChildItem $ap.FullName -Recurse -Include *.aar,*.jar -File | Where-Object { $_.FullName -notmatch '\\Tools\\gradle\\' } |
             ForEach-Object { $_.FullName.Substring($ap.FullName.Length) } | Sort-Object -Unique | ForEach-Object { [void]$sb.AppendLine("  $_") }
+          [void]$sb.AppendLine("== Files/folders named like GameActivity / games / androidx ==")
+          Get-ChildItem $ap.FullName -Recurse | Where-Object { $_.Name -match 'GameActivity|games|androidx|appcompat|prefab' } |
+            Select-Object -First 60 | ForEach-Object { [void]$sb.AppendLine("  $($_.FullName.Substring($ap.FullName.Length))") }
           [void]$sb.AppendLine("== Strings near dependency keywords in DLLs ==")
-          $kw = 'games-activity|games-frame|games-controller|games-text|appcompat|androidx\.core|androidx\.games|constraintlayout|kotlin-stdlib|play:|com\.google\.android\.play|asset-delivery|feature-delivery|review|app-update|implementation '''
+          $kw = 'games-activity|games-frame|games-controller|games-text|appcompat|androidx\.core|androidx\.games|constraintlayout|kotlin-stdlib|kotlin\.android|com\.google\.android\.play|asset-delivery|implementation ''|GameActivity.*\d+\.\d+|(kotlin|Kotlin)[^ ]{0,20}\d+\.\d+\.\d+'
           $ctx = [System.Collections.Generic.SortedSet[string]]::new()
-          Get-ChildItem $ap.FullName -Recurse -Include *.dll -File | ForEach-Object {
-            $s = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($_.FullName))
+          Get-ChildItem D:\Unity\Editor\Data -Recurse -Include *.dll,*.exe,*.json,*.txt,*.xml,*.gradle,*.properties,*.kts,*.toml,*.java,*.cs -File |
+            Where-Object { $_.Length -lt 200MB -and $_.FullName -notmatch '\\Tools\\gradle\\|\\Resources\\|\\Documentation\\' } | ForEach-Object {
+            $bytes = [IO.File]::ReadAllBytes($_.FullName)
+            $s = [Text.Encoding]::Unicode.GetString($bytes) + "`n" + [Text.Encoding]::ASCII.GetString($bytes)
             # .NET user strings are UTF-16; keep printable runs that contain a keyword
             foreach ($m in [regex]::Matches($s, '[\x20-\x7E]{4,200}')) {
               if ($m.Value -match $kw) { [void]$ctx.Add("$($m.Value)  [$($_.Name)]") }
