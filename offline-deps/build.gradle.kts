@@ -1,3 +1,6 @@
+import java.math.BigInteger
+import java.net.HttpURLConnection
+import java.net.URI
 import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 
@@ -266,7 +269,7 @@ val metadataRepos = listOf(
     "https://plugins.gradle.org/m2",
 )
 
-fun versionKey(v: String): List<java.math.BigInteger> =
+fun versionKey(v: String): List<BigInteger> =
     Regex("\\d+").findAll(v).map { it.value.toBigInteger() }.toList()
 
 val versionOrder = Comparator<String> { a, b ->
@@ -280,8 +283,8 @@ val versionOrder = Comparator<String> { a, b ->
 fun newestStable(group: String, name: String): String? {
     for (repo in metadataRepos) {
         try {
-            val url = java.net.URI("$repo/${group.replace('.', '/')}/$name/maven-metadata.xml").toURL()
-            val conn = url.openConnection() as java.net.HttpURLConnection
+            val url = URI("$repo/${group.replace('.', '/')}/$name/maven-metadata.xml").toURL()
+            val conn = url.openConnection() as HttpURLConnection
             conn.connectTimeout = 15_000; conn.readTimeout = 30_000
             if (conn.responseCode != 200) continue
             val xml = conn.inputStream.bufferedReader().use { it.readText() }
