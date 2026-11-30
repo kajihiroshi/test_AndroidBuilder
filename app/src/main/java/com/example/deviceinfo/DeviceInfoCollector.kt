@@ -225,10 +225,16 @@ object DeviceInfoCollector {
     private fun environmentSection(ctx: Context): InfoSection {
         val pm = ctx.packageManager
         fun has(feature: String) = if (pm.hasSystemFeature(feature)) "Yes" else "No"
+        val emu = EmulatorDetector.detect(ctx)
         return InfoSection(
             "Environment & features",
             listOf(
-                "Emulator" to if (isEmulator()) "Likely emulator" else "Real device",
+                "Emulator" to when {
+                    !emu.isEmulator -> "Real device (no emulator signs)"
+                    emu.product != null -> "Yes: ${emu.product}"
+                    else -> "Yes"
+                },
+                "Emulator signals" to emu.signals.joinToString("\n").ifEmpty { "None" },
                 "Rooted" to if (isRooted()) "Likely rooted" else "No signs of root",
                 "Camera" to has(PackageManager.FEATURE_CAMERA_ANY),
                 "NFC" to has(PackageManager.FEATURE_NFC),
@@ -239,21 +245,6 @@ object DeviceInfoCollector {
             )
         )
     }
-
-    /** Heuristic: checks build properties that stock emulators (AVD, Genymotion, etc.) expose. */
-    fun isEmulator(): Boolean =
-        Build.FINGERPRINT.startsWith("generic") ||
-            Build.FINGERPRINT.startsWith("unknown") ||
-            Build.FINGERPRINT.contains("emulator") ||
-            Build.MODEL.contains("google_sdk") ||
-            Build.MODEL.contains("Emulator") ||
-            Build.MODEL.contains("Android SDK built for") ||
-            Build.MANUFACTURER.contains("Genymotion") ||
-            Build.HARDWARE.contains("goldfish") ||
-            Build.HARDWARE.contains("ranchu") ||
-            Build.PRODUCT.contains("sdk") ||
-            Build.PRODUCT.contains("emulator") ||
-            (Build.BRAND.startsWith("generic") && Build.DEVICE.startsWith("generic"))
 
     /** Heuristic: test-keys build or an `su` binary on common paths. Not tamper-proof. */
     fun isRooted(): Boolean {
