@@ -230,89 +230,134 @@ val dynamicModules = (libraries + unitTestLibraries + androidTestLibraries + pro
     pluginsLatest.map { "$it:$it.gradle.plugin" }).toSet()
 val preRelease = Regex("(?i).*(alpha|beta|rc|dev|eap|snapshot|preview|-m\\d+).*")
 
-configurations.matching { it.isCanBeResolved }.configureEach {
-    resolutionStrategy.componentSelection.all {
-        val id = "${candidate.group}:${candidate.module}"
-        if (id in dynamicModules && preRelease.matches(candidate.version)) reject("pre-release")
+fun Configuration.preferStable() = resolutionStrategy.componentSelection.all {
+    if ("${candidate.group}:${candidate.module}" in dynamicModules && preRelease.matches(candidate.version)) {
+        reject("pre-release")
     }
 }
 
-dependencies {
-    libraries.forEach { implementation("$it:$latest") }
-
-    implementation(platform("androidx.compose:compose-bom:$latest"))
-    composeLibraries.forEach { implementation(it) }
-    androidTestImplementation(platform("androidx.compose:compose-bom:$latest"))
-    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
-
-    implementation(platform("com.google.firebase:firebase-bom:$latest"))
-    firebaseLibraries.forEach { implementation(it) }
-
-    unitTestLibraries.forEach { testImplementation("$it:$latest") }
-    androidTestLibraries.forEach { androidTestImplementation("$it:$latest") }
-
-    processorLibraries.forEach { add("processorDeps", "$it:$latest") }
-
-    pluginsLatest.forEach { add("pluginDeps", "$it:$it.gradle.plugin:$latest") }
-    pluginsKotlin.forEach { add("pluginDeps", "$it:$it.gradle.plugin:$kotlinVersion") }
+/** Copies variant attributes (build type, usage, Android JVM, ...) from an existing configuration. */
+fun Configuration.copyAttributesFrom(src: Configuration) {
+    val from = src.attributes
+    attributes {
+        from.keySet().forEach { key ->
+            @Suppress("UNCHECKED_CAST")
+            val k = key as Attribute<Any>
+            attribute(k, from.getAttribute(k)!!)
+        }
+    }
 }
 
+fun causes(e: Throwable): String = generateSequence(e) { it.cause }
+    .mapNotNull { it.message?.lineSequence()?.firstOrNull()?.trim() }
+    .distinct().joinToString(" <- ")
+
 // ------------------------------------------------------------ downloadAll task
+// Every library is resolved in its own detached configuration, so a conflict
+// or a missing artifact only affects that one library.
+
+class Job(val label: String, val templates: List<String>, val deps: () -> List<Dependency>)
 
 tasks.register("downloadAll") {
     group = "offline"
     description = "Downloads all listed libraries and plugins and writes offline-versions.txt"
     notCompatibleWithConfigurationCache("resolves configurations at execution time")
-
-    val names = listOf(
-        "debugCompileClasspath", "debugRuntimeClasspath", "releaseRuntimeClasspath",
-        "debugUnitTestRuntimeClasspath", "debugAndroidTestRuntimeClasspath",
-        "processors", "gradlePlugins",
-    )
     val reportFile = layout.buildDirectory.file("offline-versions.txt")
 
     doLast {
-        val requested = sortedMapOf<String, String>()   // what you write in build.gradle.kts
-        val everything = sortedSetOf<String>()           // all downloaded modules
-        val failed = sortedSetOf<String>()
+        val dh = project.dependencies
+        val composeBom = "androidx.compose:compose-bom:$latest"
+        val firebaseBom = "com.google.firebase:firebase-bom:$latest"
+        val androidTemplates = listOf("debugCompileClasspath", "debugRuntimeClasspath")
 
-        for (name in names) {
-            val conf = configurations.findByName(name)
-            if (conf == null) { failed += "configuration $name not found"; continue }
+        val jobs = mutableListOf<Job>()
+        libraries.forEach { n -> jobs += Job(n, androidTemplates) { listOf(dh.create("$n:$latest")) } }
+        composeLibraries.forEach { n ->
+            jobs += Job(n, androidTemplates) { listOf(dh.platform(composeBom), dh.create(n)) }
+        }
+        firebaseLibraries.forEach { n ->
+            jobs += Job(n, androidTemplates) { listOf(dh.platform(firebaseBom), dh.create(n)) }
+        }
+        unitTestLibraries.forEach { n ->
+            jobs += Job(n, listOf("debugUnitTestRuntimeClasspath")) { listOf(dh.create("$n:$latest")) }
+        }
+        androidTestLibraries.forEach { n ->
+            jobs += Job(n, listOf("debugAndroidTestRuntimeClasspath")) { listOf(dh.create("$n:$latest")) }
+        }
+        jobs += Job("androidx.compose.ui:ui-test-junit4", listOf("debugAndroidTestRuntimeClasspath")) {
+            listOf(dh.platform(composeBom), dh.create("androidx.compose.ui:ui-test-junit4"))
+        }
+        processorLibraries.forEach { n ->
+            jobs += Job(n, listOf("processors")) { listOf(dh.create("$n:$latest")) }
+        }
+        pluginsLatest.forEach { id ->
+            jobs += Job(id, listOf("gradlePlugins")) { listOf(dh.create("$id:$id.gradle.plugin:$latest")) }
+        }
+        pluginsKotlin.forEach { id ->
+            jobs += Job(id, listOf("gradlePlugins")) { listOf(dh.create("$id:$id.gradle.plugin:$kotlinVersion")) }
+        }
 
-            // Download every artifact (lenient: one bad library does not stop the rest).
-            val view = conf.incoming.artifactView { lenient(true) }
-            view.files.files
-            view.artifacts.failures.forEach { failed += "$name: ${it.message?.lineSequence()?.first()}" }
+        val declare = sortedMapOf<String, String>()   // what to write in build files
+        val everything = sortedSetOf<String>()        // all downloaded modules
+        val failed = sortedMapOf<String, String>()
 
-            val result = conf.incoming.resolutionResult
-            result.allDependencies.filterIsInstance<UnresolvedDependencyResult>().forEach {
-                failed += "${it.attempted.displayName}: ${it.failure.message?.lineSequence()?.first()}"
-            }
-            result.allComponents.forEach { c: ResolvedComponentResult ->
-                val v = c.moduleVersion ?: return@forEach
-                if (v.group.isEmpty()) return@forEach
-                everything += "${v.group}:${v.name}:${v.version}"
-            }
-            // Top-level (directly requested) modules with the version that was chosen.
-            result.root.dependencies.forEach { d ->
-                if (d is org.gradle.api.artifacts.result.ResolvedDependencyResult) {
-                    val v = d.selected.moduleVersion ?: return@forEach
-                    requested["${v.group}:${v.name}"] = v.version
+        jobs.forEachIndexed { i, job ->
+            val errors = linkedSetOf<String>()
+            for (t in job.templates) {
+                val conf = configurations.detachedConfiguration(*job.deps().toTypedArray())
+                conf.copyAttributesFrom(configurations.getByName(t))
+                conf.preferStable()
+                try {
+                    val view = conf.incoming.artifactView { lenient(true) }
+                    view.files.files
+                    view.artifacts.failures.forEach { errors += "$t: ${causes(it)}" }
+                } catch (e: Exception) {
+                    errors += "$t: ${causes(e)}"
                 }
+                try {
+                    val result = conf.incoming.resolutionResult
+                    result.allDependencies.filterIsInstance<UnresolvedDependencyResult>().forEach {
+                        errors += "$t: ${it.attempted.displayName}: ${causes(it.failure)}"
+                    }
+                    result.allComponents.forEach { c: ResolvedComponentResult ->
+                        val v = c.moduleVersion ?: return@forEach
+                        if (v.group.isNotEmpty()) everything += "${v.group}:${v.name}:${v.version}"
+                    }
+                    result.root.dependencies.forEach { d ->
+                        if (d is org.gradle.api.artifacts.result.ResolvedDependencyResult) {
+                            val v = d.selected.moduleVersion ?: return@forEach
+                            val key = if (v.name.endsWith(".gradle.plugin")) "plugin ${v.group}" else "${v.group}:${v.name}"
+                            declare[key] = v.version
+                        }
+                    }
+                } catch (e: Exception) {
+                    errors += "$t: ${causes(e)}"
+                }
+            }
+            if (errors.isEmpty()) {
+                println("[${i + 1}/${jobs.size}] OK      ${job.label}")
+            } else {
+                failed[job.label] = errors.joinToString(" | ")
+                println("[${i + 1}/${jobs.size}] FAILED: ${job.label}: ${failed[job.label]}")
             }
         }
 
+        val libs = declare.filterKeys { !it.startsWith("plugin ") }
+        val plugins = declare.filterKeys { it.startsWith("plugin ") }
         val text = buildString {
             appendLine("OFFLINE LIBRARY VERSIONS")
             appendLine("Use exactly these versions in projects on the offline PC.")
             appendLine("AGP 9.5.1, Kotlin $kotlinVersion, Gradle ${gradle.gradleVersion}, compileSdk 36")
+            appendLine("Compose / Firebase libraries: declare the BOM version below and no version on each library.")
             appendLine()
-            appendLine("== Libraries and plugins you can declare (${requested.size}) ==")
-            requested.forEach { (k, v) -> appendLine("$k:$v") }
+            appendLine("== Gradle plugins: id(\"<id>\") version \"<version>\" (${plugins.size}) ==")
+            plugins.forEach { (k, v) -> appendLine("${k.removePrefix("plugin ")} $v") }
+            appendLine()
+            appendLine("== Libraries (${libs.size}) ==")
+            libs.forEach { (k, v) -> appendLine("$k:$v") }
             appendLine()
             appendLine("== Failed to download (${failed.size}) ==")
-            failed.forEach { appendLine(it) }
+            failed.forEach { (k, v) -> appendLine("$k -> $v") }
             appendLine()
             appendLine("== All downloaded modules incl. transitive (${everything.size}) ==")
             everything.forEach { appendLine(it) }
@@ -320,8 +365,7 @@ tasks.register("downloadAll") {
         val out = reportFile.get().asFile
         out.parentFile.mkdirs()
         out.writeText(text)
-        println("Declared: ${requested.size}, all modules: ${everything.size}, failed: ${failed.size}")
-        failed.forEach { println("FAILED: $it") }
+        println("Declared: ${declare.size}, all modules: ${everything.size}, failed: ${failed.size}")
         println("Report: $out")
     }
 }
