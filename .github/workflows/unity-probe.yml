@@ -40,8 +40,9 @@ jobs:
           Get-ChildItem $ap.FullName -Recurse -Filter 'gradle-launcher-*.jar' | ForEach-Object { [void]$sb.AppendLine("  $($_.FullName)") }
           Get-ChildItem $ap.FullName -Recurse -Filter 'gradle-wrapper*.jar' | ForEach-Object { [void]$sb.AppendLine("  $($_.FullName)") }
           [void]$sb.AppendLine("== Template files ==")
-          $templates = Get-ChildItem $ap.FullName -Recurse -File |
-            Where-Object { $_.FullName -match 'GradleTemplates' -or $_.Extension -in '.gradle','.toml' -or $_.Name -like '*Template*.properties' }
+          $templates = Get-ChildItem "$($ap.FullName)\Tools\GradleTemplates" -Recurse -File |
+            Where-Object { $_.Extension -in '.gradle','.properties','.toml','.pro','.txt','.xml' }
+          [void]$sb.AppendLine(($templates | ForEach-Object { $_.Name }) -join ', ')
           foreach ($t in $templates) {
             [void]$sb.AppendLine("----- $($t.FullName.Substring($ap.FullName.Length))")
             [void]$sb.AppendLine((Get-Content $t.FullName -Raw))
@@ -56,13 +57,31 @@ jobs:
             }
           }
           $found | ForEach-Object { [void]$sb.AppendLine("  $_") }
-          $text = $sb.ToString()
+          # Drop comment-only lines and blank lines to keep the output small.
+          $text = ($sb.ToString() -split "`r?`n" | Where-Object { $_.Trim() -ne '' -and $_.Trim() -notmatch '^//' }) -join "`n"
           Set-Content D:\probe.txt $text -Encoding utf8
-          # Emit as annotations in chunks (readable without signing in).
-          $chunk = 7000; $n = [math]::Ceiling($text.Length / $chunk)
-          for ($i = 0; $i -lt $n -and $i -lt 20; $i++) {
+
+      # Annotations are cut at ~4 KB and limited to 10 per step, so emit in several steps.
+      - name: Emit 1
+        shell: pwsh
+        run: &emit |
+          $step = [int]($env:EMIT_STEP); $text = Get-Content D:\probe.txt -Raw
+          $chunk = 3800; $n = [math]::Ceiling($text.Length / $chunk)
+          for ($i = $step * 10; $i -lt [math]::Min($n, $step * 10 + 10); $i++) {
             $part = $text.Substring($i * $chunk, [math]::Min($chunk, $text.Length - $i * $chunk))
             $part = $part.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
-            $kind = if ($i -lt 10) { 'notice' } else { 'warning' }
-            Write-Output "::$kind title=probe $($i + 1)/$n::$part"
+            Write-Output "::notice title=probe $($i + 1)/$n::$part"
           }
+        env: { EMIT_STEP: 0 }
+      - name: Emit 2
+        shell: pwsh
+        run: *emit
+        env: { EMIT_STEP: 1 }
+      - name: Emit 3
+        shell: pwsh
+        run: *emit
+        env: { EMIT_STEP: 2 }
+      - name: Emit 4
+        shell: pwsh
+        run: *emit
+        env: { EMIT_STEP: 3 }
