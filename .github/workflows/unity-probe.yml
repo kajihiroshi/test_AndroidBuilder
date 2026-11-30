@@ -1,0 +1,68 @@
+name: Unity probe
+
+# Installs Unity + Android Build Support on the runner and prints (as run
+# annotations) the Gradle templates, bundled Gradle and the Android Gradle
+# Plugin / library versions Unity uses, so the offline cache can match them.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/unity-probe.yml
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    env:
+      UNITY_VERSION: 6000.3.28f1
+      UNITY_CHANGESET: 8f082d2fe476
+    steps:
+      - name: Install Unity editor and Android Build Support
+        shell: pwsh
+        run: |
+          $base = "https://download.unity3d.com/download_unity/$env:UNITY_CHANGESET"
+          curl.exe -sSfL -o D:\editor.exe "$base/Windows64EditorInstaller/UnitySetup64-$env:UNITY_VERSION.exe"
+          curl.exe -sSfL -o D:\android.exe "$base/TargetSupportInstaller/UnitySetup-Android-Support-for-Editor-$env:UNITY_VERSION.exe"
+          Start-Process D:\editor.exe -ArgumentList '/S','/D=D:\Unity' -Wait
+          Start-Process D:\android.exe -ArgumentList '/S','/D=D:\Unity' -Wait
+          Get-ChildItem D:\Unity -Directory -Recurse -Depth 3 -Filter AndroidPlayer | Select-Object -ExpandProperty FullName
+
+      - name: Collect facts
+        shell: pwsh
+        run: |
+          $ap = Get-ChildItem D:\Unity -Directory -Recurse -Filter AndroidPlayer | Select-Object -First 1
+          $sb = [System.Text.StringBuilder]::new()
+          [void]$sb.AppendLine("AndroidPlayer: $($ap.FullName)")
+          [void]$sb.AppendLine("== Top level + Tools ==")
+          Get-ChildItem $ap.FullName | ForEach-Object { [void]$sb.AppendLine("  $($_.Name)") }
+          Get-ChildItem "$($ap.FullName)\Tools" -ErrorAction SilentlyContinue | ForEach-Object { [void]$sb.AppendLine("  Tools\$($_.Name)") }
+          [void]$sb.AppendLine("== Gradle jars ==")
+          Get-ChildItem $ap.FullName -Recurse -Filter 'gradle-launcher-*.jar' | ForEach-Object { [void]$sb.AppendLine("  $($_.FullName)") }
+          Get-ChildItem $ap.FullName -Recurse -Filter 'gradle-wrapper*.jar' | ForEach-Object { [void]$sb.AppendLine("  $($_.FullName)") }
+          [void]$sb.AppendLine("== Template files ==")
+          $templates = Get-ChildItem $ap.FullName -Recurse -File |
+            Where-Object { $_.FullName -match 'GradleTemplates' -or $_.Extension -in '.gradle','.toml' -or $_.Name -like '*Template*.properties' }
+          foreach ($t in $templates) {
+            [void]$sb.AppendLine("----- $($t.FullName.Substring($ap.FullName.Length))")
+            [void]$sb.AppendLine((Get-Content $t.FullName -Raw))
+          }
+          [void]$sb.AppendLine("== Maven coordinates / versions found in DLLs ==")
+          $rx = '(androidx|com\.android|com\.google|org\.jetbrains|com\.unity3d)[\w.\-]*:[\w.\-]+:[\w.\-]+|com\.android\.tools\.build:gradle[\w:.\-]*|gradle-\d+\.\d+(\.\d+)?|agpVersion[^\x00]{0,40}'
+          $found = [System.Collections.Generic.SortedSet[string]]::new()
+          Get-ChildItem $ap.FullName -Recurse -Include *.dll,*.json,*.xml,*.txt,*.properties -File | ForEach-Object {
+            $bytes = [IO.File]::ReadAllBytes($_.FullName)
+            foreach ($enc in [Text.Encoding]::Unicode, [Text.Encoding]::ASCII) {
+              foreach ($m in [regex]::Matches($enc.GetString($bytes), $rx)) { [void]$found.Add("$($m.Value)  [$($_.Name)]") }
+            }
+          }
+          $found | ForEach-Object { [void]$sb.AppendLine("  $_") }
+          $text = $sb.ToString()
+          Set-Content D:\probe.txt $text -Encoding utf8
+          # Emit as annotations in chunks (readable without signing in).
+          $chunk = 7000; $n = [math]::Ceiling($text.Length / $chunk)
+          for ($i = 0; $i -lt $n -and $i -lt 20; $i++) {
+            $part = $text.Substring($i * $chunk, [math]::Min($chunk, $text.Length - $i * $chunk))
+            $part = $part.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+            $kind = if ($i -lt 10) { 'notice' } else { 'warning' }
+            Write-Output "::$kind title=probe $($i + 1)/$n::$part"
+          }
