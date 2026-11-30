@@ -1,0 +1,80 @@
+name: Offline bundle
+
+# Builds the files needed to develop this project on an offline Windows PC:
+#   offline-sdk.zip          -> Android SDK (API 36, build-tools, platform-tools, USB driver, licenses)
+#   offline-gradle-cache.zip -> Gradle dependency cache (AGP, Kotlin, Compose, AndroidX, aapt2 for Windows)
+# Runs on Windows so platform-specific artifacts (aapt2) are the Windows versions.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/offline-bundle.yml
+
+jobs:
+  bundle:
+    runs-on: windows-latest
+    env:
+      OFFLINE_SDK: D:\offline\Sdk
+      GRADLE_USER_HOME: D:\offline\gradle-home
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+          cache-disabled: true
+
+      - name: Install SDK packages into a clean folder
+        shell: bash
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat"
+          yes | "$SDKM" --sdk_root="$OFFLINE_SDK" --licenses > /dev/null
+          "$SDKM" --sdk_root="$OFFLINE_SDK" \
+            "platforms;android-36" \
+            "build-tools;36.1.0" \
+            "platform-tools" \
+            "extras;google;usb_driver"
+
+      - name: Build once to fill the Gradle cache
+        shell: bash
+        env:
+          ANDROID_HOME: ${{ env.OFFLINE_SDK }}
+          ANDROID_SDK_ROOT: ${{ env.OFFLINE_SDK }}
+        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Run lint once (downloads lint libraries)
+        shell: bash
+        continue-on-error: true
+        env:
+          ANDROID_HOME: ${{ env.OFFLINE_SDK }}
+          ANDROID_SDK_ROOT: ${{ env.OFFLINE_SDK }}
+        run: gradle lintDebug --no-daemon
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force D:\out | Out-Null
+          7z a -tzip -mx=5 D:\out\offline-sdk.zip "$env:OFFLINE_SDK\*"
+          Get-ChildItem "$env:GRADLE_USER_HOME\caches\modules-2" -Recurse -Include *.lock,gc.properties | Remove-Item -Force
+          7z a -tzip -mx=5 D:\out\offline-gradle-cache.zip "$env:GRADLE_USER_HOME\caches\modules-2"
+          Get-ChildItem D:\out | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-sdk
+          path: D:\out\offline-sdk.zip
+          compression-level: 0
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-gradle-cache
+          path: D:\out\offline-gradle-cache.zip
+          compression-level: 0
+          retention-days: 14
