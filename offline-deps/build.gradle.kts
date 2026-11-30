@@ -280,7 +280,15 @@ val versionOrder = Comparator<String> { a, b ->
     ka.size.compareTo(kb.size)
 }
 
+val plainVersion = Regex("\\d+(\\.\\d+)*")
+
+/**
+ * Newest stable version across ALL repositories (a repository can hold an outdated
+ * copy, e.g. Google Maven only has KSP 1.5.x). Plain numeric versions such as
+ * "2.3.4" win over suffixed builds such as "0.8.0-0.6.x-compat".
+ */
 fun newestStable(group: String, name: String): String? {
+    val versions = mutableSetOf<String>()
     for (repo in metadataRepos) {
         try {
             val url = URI("$repo/${group.replace('.', '/')}/$name/maven-metadata.xml").toURL()
@@ -288,15 +296,15 @@ fun newestStable(group: String, name: String): String? {
             conn.connectTimeout = 15_000; conn.readTimeout = 30_000
             if (conn.responseCode != 200) continue
             val xml = conn.inputStream.bufferedReader().use { it.readText() }
-            val best = Regex("<version>([^<]+)</version>").findAll(xml).map { it.groupValues[1].trim() }
-                .filter { !preRelease.matches(it) }
-                .maxWithOrNull(versionOrder)
-            if (best != null) return best
+            Regex("<version>([^<]+)</version>").findAll(xml)
+                .map { it.groupValues[1].trim() }
+                .filterTo(versions) { !preRelease.matches(it) }
         } catch (e: Exception) {
-            // try the next repository
+            // ignore this repository
         }
     }
-    return null
+    val plain = versions.filter { plainVersion.matches(it) }
+    return plain.ifEmpty { versions.toList() }.maxWithOrNull(versionOrder)
 }
 
 /** "group:name" -> "group:name:<newest stable>" (falls back to latest.release). */
