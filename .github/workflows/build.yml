@@ -1,8 +1,7 @@
 name: Build APK
 
+# Manual only: Actions tab -> "Build APK" -> "Run workflow".
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 jobs:
