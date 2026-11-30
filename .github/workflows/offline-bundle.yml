@@ -10,6 +10,7 @@ on:
   push:
     paths:
       - .github/workflows/offline-bundle.yml
+      - offline-deps/**
 
 jobs:
   bundle:
@@ -56,14 +57,34 @@ jobs:
           ANDROID_SDK_ROOT: ${{ env.OFFLINE_SDK }}
         run: gradle lintDebug --no-daemon
 
+      - name: Download commonly used libraries
+        shell: bash
+        continue-on-error: true
+        working-directory: offline-deps
+        env:
+          ANDROID_HOME: ${{ env.OFFLINE_SDK }}
+          ANDROID_SDK_ROOT: ${{ env.OFFLINE_SDK }}
+        run: gradle downloadAll --no-daemon --no-configuration-cache --stacktrace
+
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force D:\out | Out-Null
           7z a -tzip -mx=5 D:\out\offline-sdk.zip "$env:OFFLINE_SDK\*"
           Get-ChildItem "$env:GRADLE_USER_HOME\caches\modules-2" -Recurse -Include *.lock,gc.properties | Remove-Item -Force
-          7z a -tzip -mx=5 D:\out\offline-gradle-cache.zip "$env:GRADLE_USER_HOME\caches\modules-2"
+          if (Test-Path offline-deps\build\offline-versions.txt) {
+            Copy-Item offline-deps\build\offline-versions.txt D:\out\offline-versions.txt
+            Copy-Item offline-deps\build\offline-versions.txt "$env:GRADLE_USER_HOME\caches\offline-versions.txt"
+          }
+          7z a -tzip -mx=5 D:\out\offline-gradle-cache.zip "$env:GRADLE_USER_HOME\caches\modules-2" "$env:GRADLE_USER_HOME\caches\offline-versions.txt"
           Get-ChildItem D:\out | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-versions
+          path: D:\out\offline-versions.txt
+          if-no-files-found: warn
+          retention-days: 14
 
       - uses: actions/upload-artifact@v4
         with:
