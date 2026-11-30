@@ -258,6 +258,51 @@ fun causes(e: Throwable): String = generateSequence(e) { it.cause }
 
 class Job(val label: String, val templates: List<String>, val deps: () -> List<Dependency>)
 
+// Gradle's latest.release gives up when the newest version is a pre-release that we
+// reject, so find the newest stable version ourselves from maven-metadata.xml.
+val metadataRepos = listOf(
+    "https://dl.google.com/android/maven2",
+    "https://repo.maven.apache.org/maven2",
+    "https://plugins.gradle.org/m2",
+)
+
+fun versionKey(v: String): List<java.math.BigInteger> =
+    Regex("\\d+").findAll(v).map { it.value.toBigInteger() }.toList()
+
+val versionOrder = Comparator<String> { a, b ->
+    val ka = versionKey(a); val kb = versionKey(b)
+    for (i in 0 until minOf(ka.size, kb.size)) {
+        val c = ka[i].compareTo(kb[i]); if (c != 0) return@Comparator c
+    }
+    ka.size.compareTo(kb.size)
+}
+
+fun newestStable(group: String, name: String): String? {
+    for (repo in metadataRepos) {
+        try {
+            val url = java.net.URI("$repo/${group.replace('.', '/')}/$name/maven-metadata.xml").toURL()
+            val conn = url.openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 15_000; conn.readTimeout = 30_000
+            if (conn.responseCode != 200) continue
+            val xml = conn.inputStream.bufferedReader().use { it.readText() }
+            val best = Regex("<version>([^<]+)</version>").findAll(xml).map { it.groupValues[1].trim() }
+                .filter { !preRelease.matches(it) }
+                .maxWithOrNull(versionOrder)
+            if (best != null) return best
+        } catch (e: Exception) {
+            // try the next repository
+        }
+    }
+    return null
+}
+
+/** "group:name" -> "group:name:<newest stable>" (falls back to latest.release). */
+val pinCache = mutableMapOf<String, String>()
+fun pin(coord: String): String = pinCache.getOrPut(coord) {
+    val (g, n) = coord.split(":")
+    "$coord:${newestStable(g, n) ?: latest}"
+}
+
 tasks.register("downloadAll") {
     group = "offline"
     description = "Downloads all listed libraries and plugins and writes offline-versions.txt"
@@ -266,12 +311,12 @@ tasks.register("downloadAll") {
 
     doLast {
         val dh = project.dependencies
-        val composeBom = "androidx.compose:compose-bom:$latest"
-        val firebaseBom = "com.google.firebase:firebase-bom:$latest"
+        val composeBom = pin("androidx.compose:compose-bom")
+        val firebaseBom = pin("com.google.firebase:firebase-bom")
         val androidTemplates = listOf("debugCompileClasspath", "debugRuntimeClasspath")
 
         val jobs = mutableListOf<Job>()
-        libraries.forEach { n -> jobs += Job(n, androidTemplates) { listOf(dh.create("$n:$latest")) } }
+        libraries.forEach { n -> jobs += Job(n, androidTemplates) { listOf(dh.create(pin(n))) } }
         composeLibraries.forEach { n ->
             jobs += Job(n, androidTemplates) { listOf(dh.platform(composeBom), dh.create(n)) }
         }
@@ -279,19 +324,19 @@ tasks.register("downloadAll") {
             jobs += Job(n, androidTemplates) { listOf(dh.platform(firebaseBom), dh.create(n)) }
         }
         unitTestLibraries.forEach { n ->
-            jobs += Job(n, listOf("debugUnitTestRuntimeClasspath")) { listOf(dh.create("$n:$latest")) }
+            jobs += Job(n, listOf("debugUnitTestRuntimeClasspath")) { listOf(dh.create(pin(n))) }
         }
         androidTestLibraries.forEach { n ->
-            jobs += Job(n, listOf("debugAndroidTestRuntimeClasspath")) { listOf(dh.create("$n:$latest")) }
+            jobs += Job(n, listOf("debugAndroidTestRuntimeClasspath")) { listOf(dh.create(pin(n))) }
         }
         jobs += Job("androidx.compose.ui:ui-test-junit4", listOf("debugAndroidTestRuntimeClasspath")) {
             listOf(dh.platform(composeBom), dh.create("androidx.compose.ui:ui-test-junit4"))
         }
         processorLibraries.forEach { n ->
-            jobs += Job(n, listOf("processors")) { listOf(dh.create("$n:$latest")) }
+            jobs += Job(n, listOf("processors")) { listOf(dh.create(pin(n))) }
         }
         pluginsLatest.forEach { id ->
-            jobs += Job(id, listOf("gradlePlugins")) { listOf(dh.create("$id:$id.gradle.plugin:$latest")) }
+            jobs += Job(id, listOf("gradlePlugins")) { listOf(dh.create(pin("$id:$id.gradle.plugin"))) }
         }
         pluginsKotlin.forEach { id ->
             jobs += Job(id, listOf("gradlePlugins")) { listOf(dh.create("$id:$id.gradle.plugin:$kotlinVersion")) }

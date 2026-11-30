@@ -70,7 +70,7 @@ jobs:
           code=$?
           cat ../downloadAll.log
           # Summarise as a run annotation (readable without signing in).
-          summary=$(grep -E "^(Declared:|FAILED:)|What went wrong|^e: |^> |Could not|BUILD (SUCCESSFUL|FAILED)" ../downloadAll.log | head -60)
+          summary=$(grep -E "Declared:|FAILED:|What went wrong|^e: |BUILD (SUCCESSFUL|FAILED)" ../downloadAll.log | head -60)
           summary="${summary//'%'/'%25'}"; summary="${summary//$'\n'/'%0A'}"
           echo "::notice title=downloadAll exit $code::$summary"
           exit $code
