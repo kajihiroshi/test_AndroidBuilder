@@ -31,18 +31,16 @@ jobs:
       - name: Collect facts
         shell: pwsh
         run: |
-          $ap = 'D:\Unity\Editor\Data\PlaybackEngines\AndroidPlayer'
           $sb = [System.Text.StringBuilder]::new()
-          [void]$sb.AppendLine("== Source\GameActivity ==")
-          Get-ChildItem "$ap\Source\GameActivity" -Recurse -File | Select-Object -First 40 |
-            ForEach-Object { [void]$sb.AppendLine("  $($_.FullName.Substring($ap.Length)) ($($_.Length))") }
-          Get-ChildItem "$ap\Source\GameActivity" -Recurse -File -Include *.gradle,*.kts,*.toml,*.properties,*.json,*.txt |
-            Select-Object -First 5 | ForEach-Object { [void]$sb.AppendLine("----- $($_.Name)"); [void]$sb.AppendLine((Get-Content $_.FullName -Raw)) }
-          [void]$sb.AppendLine("== androidx / appcompat strings in editor binaries ==")
-          $rx = '(androidx\.[a-z0-9.]+:[a-z0-9-]+(:[0-9][\w.\-]*)?)|appcompat[\w.:\-]*|games-activity[\w.:\-]*'
+          [void]$sb.AppendLine("== Files named like games / androidx / appcompat / aar anywhere in D:\Unity ==")
+          Get-ChildItem D:\Unity -Recurse -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match 'games-|androidx|appcompat|\.aar$|\.tgz$|m2repository|\.pom$' } |
+            Select-Object -First 80 | ForEach-Object { [void]$sb.AppendLine("  $($_.FullName) ($($_.Length))") }
+          [void]$sb.AppendLine("== games-activity / appcompat strings in all files < 150 MB ==")
+          $rx = '(androidx\.[a-z0-9.]+:[a-z0-9-]+(:[0-9][\w.\-]*)?)|appcompat[\w.:\-]{0,30}|games-activity[\w.:\-]{0,30}'
           $found = [System.Collections.Generic.SortedSet[string]]::new()
-          $files = @(Get-ChildItem -Path D:\Unity\Editor\* -File -Include *.exe,*.dll) +
-                   @(Get-ChildItem $ap -Recurse -File -Include *.dll,*.exe,*.so,*.java,*.xml,*.json,*.txt,*.cmake)
+          $files = Get-ChildItem D:\Unity -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Length -lt 150MB -and $_.Extension -notin '.png','.jpg','.wav','.ogg','.ttf','.otf','.psd','.tif','.asset','.bmp','.ico','.h','.cpp','.c' }
           foreach ($f in $files) {
             $bytes = [IO.File]::ReadAllBytes($f.FullName)
             foreach ($enc in [Text.Encoding]::ASCII, [Text.Encoding]::Unicode) {
