@@ -1,0 +1,4 @@
+// Placed in <GRADLE_USER_HOME>\init.d, this runs before every Gradle build that
+// uses this Gradle user home (Android Studio and Unity). It switches Gradle to
+// offline mode, so builds use only the local cache and never wait on the network.
+gradle.startParameter.offline = true

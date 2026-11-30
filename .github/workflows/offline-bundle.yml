@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/offline-bundle.yml
       - offline-deps/**
+      - unity-offline/**
 
 jobs:
   bundle:
@@ -39,8 +40,14 @@ jobs:
           "$SDKM" --sdk_root="$OFFLINE_SDK" \
             "platforms;android-36" \
             "build-tools;36.1.0" \
+            "build-tools;36.0.0" \
+            "cmake;3.22.1" \
             "platform-tools" \
             "extras;google;usb_driver"
+          # NDK for the Unity build only (installed outside the packaged SDK; the
+          # offline PC gets it from android-ndk-r27c-windows.zip).
+          (yes || true) | "$SDKM" --sdk_root="D:\\ndkroot" --licenses > /dev/null
+          "$SDKM" --sdk_root="D:\\ndkroot" "ndk;27.2.12479018" > /dev/null
 
       - name: Build once to fill the Gradle cache
         shell: bash
@@ -75,6 +82,102 @@ jobs:
           echo "::notice title=downloadAll exit $code::$summary"
           exit $code
 
+      # ---------------------------------------------------------------- Unity
+      # Unity 6000.3 builds with its own Gradle 9.3.1, AGP 9.1.1 and JDK 17.
+      # Build a project made from Unity's own Gradle templates so the cache gets
+      # exactly what Unity's Android builds download.
+      - uses: actions/setup-java@v5
+        id: jdk17
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Unity editor and Android Build Support
+        shell: pwsh
+        env:
+          UNITY_VERSION: 6000.3.28f1
+          UNITY_CHANGESET: 8f082d2fe476
+        run: |
+          $base = "https://download.unity3d.com/download_unity/$env:UNITY_CHANGESET"
+          curl.exe -sSfL -o D:\editor.exe "$base/Windows64EditorInstaller/UnitySetup64-$env:UNITY_VERSION.exe"
+          curl.exe -sSfL -o D:\android.exe "$base/TargetSupportInstaller/UnitySetup-Android-Support-for-Editor-$env:UNITY_VERSION.exe"
+          Start-Process D:\editor.exe -ArgumentList '/S','/D=D:\Unity' -Wait
+          Start-Process D:\android.exe -ArgumentList '/S','/D=D:\Unity' -Wait
+          Remove-Item D:\editor.exe, D:\android.exe
+
+      - name: Build a Unity-style project with Unity's Gradle
+        shell: pwsh
+        env:
+          JAVA_HOME: ${{ steps.jdk17.outputs.path }}
+        run: |
+          $tools = 'D:\Unity\Editor\Data\PlaybackEngines\AndroidPlayer\Tools'
+          # 1. AndroidX coordinates written inside any Unity binary (e.g. GameActivity's deps).
+          $rx = 'androidx\.[a-z0-9.]+:[a-z0-9-]+:[0-9][0-9A-Za-z.\-]*'
+          $found = [System.Collections.Generic.SortedSet[string]]::new()
+          Get-ChildItem D:\Unity\Editor -Recurse -File -Include *.exe,*.dll,*.so | ForEach-Object {
+            $bytes = [IO.File]::ReadAllBytes($_.FullName)
+            foreach ($enc in [Text.Encoding]::ASCII, [Text.Encoding]::Unicode) {
+              foreach ($m in [regex]::Matches($enc.GetString($bytes), $rx)) { [void]$found.Add($m.Value) }
+            }
+          }
+          # 2. Every stable version (newest first, limited) of the libraries GameActivity uses.
+          function Get-Stable([string] $path, [int] $max, [string] $min) {
+            $xml = [xml]((curl.exe -sSfL "https://dl.google.com/dl/android/maven2/$path/maven-metadata.xml") -join "`n")
+            $xml.metadata.versioning.versions.version | Where-Object { $_ -match '^\d+(\.\d+)+$' -and [version]$_ -ge [version]$min } |
+              Sort-Object { [version]$_ } -Descending | Select-Object -First $max
+          }
+          $ga  = Get-Stable 'androidx/games/games-activity' 30 '2.0.0'
+          $fp  = Get-Stable 'androidx/games/games-frame-pacing' 15 '2.0.0'
+          $ac  = Get-Stable 'androidx/appcompat/appcompat' 10 '1.6.0'
+          $cor = Get-Stable 'androidx/core/core' 15 '1.9.0'
+          $extras = @($found) + ($ga | ForEach-Object { "androidx.games:games-activity:$_" }) +
+                    ($fp | ForEach-Object { "androidx.games:games-frame-pacing:$_" }) +
+                    ($ac | ForEach-Object { "androidx.appcompat:appcompat:$_" }) +
+                    ($cor | ForEach-Object { "androidx.core:core:$_" }) | Sort-Object -Unique
+          $deps = @('androidx.games:games-frame-pacing:2.1.2', "androidx.games:games-activity:$($ga[0])",
+                    "androidx.appcompat:appcompat:$($ac[0])", "androidx.core:core:$($cor[0])")
+          Write-Output "::notice title=Unity AndroidX in binaries::$(@($found) -join ', ')%0Aextras: $($extras.Count)"
+          ./unity-offline/make-project.ps1 -Templates "$tools\GradleTemplates" -Out D:\unityproj `
+            -SdkDir $env:OFFLINE_SDK -NdkDir D:\ndkroot\ndk\27.2.12479018 -Deps $deps -Extras $extras
+          & "$tools\gradle\bin\gradle.bat" -p D:\unityproj assembleDebug assembleRelease bundleRelease --no-daemon --stacktrace
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$tools\gradle\bin\gradle.bat" -p D:\unityproj :unityLibrary:fetchExtras --no-daemon *> D:\extras.log
+          Get-Content D:\extras.log
+          $sum = (Select-String -Path D:\extras.log -Pattern 'fetchExtras:|FAILED' | Select-Object -First 20 | ForEach-Object { $_.Line.Trim() }) -join '%0A'
+          Write-Output "::notice title=Unity extras::$sum"
+
+      # Prove the cache is complete: rebuild everything with the network off for Gradle,
+      # and check that init.d\offline.gradle really switches Gradle to offline mode.
+      - name: Verify offline builds
+        shell: pwsh
+        env:
+          JAVA_HOME: ${{ steps.jdk17.outputs.path }}
+          ANDROID_HOME: ${{ env.OFFLINE_SDK }}
+          ANDROID_SDK_ROOT: ${{ env.OFFLINE_SDK }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $unityGradle = 'D:\Unity\Editor\Data\PlaybackEngines\AndroidPlayer\Tools\gradle\bin\gradle.bat'
+          New-Item -ItemType Directory -Force "$env:GRADLE_USER_HOME\init.d" | Out-Null
+          Copy-Item unity-offline/offline.gradle "$env:GRADLE_USER_HOME\init.d\offline.gradle"
+          $r = @()
+          & $unityGradle -p D:\unityproj clean assembleDebug assembleRelease bundleRelease --offline --no-daemon *> D:\v1.log
+          $r += "unity-offline=$LASTEXITCODE"
+          & gradle clean assembleDebug assembleRelease --offline --no-daemon *> D:\v2.log
+          $r += "deviceinfo-offline=$LASTEXITCODE"
+          # A dependency that is not in the cache must fail with the offline-mode message
+          # even without --offline (because of init.d\offline.gradle).
+          New-Item -ItemType Directory -Force D:\offtest | Out-Null
+          Set-Content D:\offtest\settings.gradle.kts '' -Encoding utf8
+          Set-Content D:\offtest\build.gradle.kts @'
+          repositories { mavenCentral() }
+          tasks.register("r") { doLast { configurations.detachedConfiguration(dependencies.create("com.squareup.okio:okio:0.0.1")).resolve() } }
+          '@ -Encoding utf8
+          & $unityGradle -p D:\offtest r --no-daemon *> D:\v3.log
+          $r += "initd-offline=$([bool](Select-String -Quiet -Path D:\v3.log -Pattern 'offline mode'))"
+          foreach ($f in 'D:\v1.log','D:\v2.log','D:\v3.log') { Write-Output "===== $f"; Get-Content $f -Tail 40 }
+          $fails = (Select-String -Path D:\v1.log, D:\v2.log -Pattern 'No cached version|Could not resolve|What went wrong' | Select-Object -First 15 | ForEach-Object { $_.Line.Trim() }) -join '%0A'
+          Write-Output "::notice title=Offline verification::$($r -join ' ')%0A$fails"
+
       - name: Package
         shell: pwsh
         run: |
@@ -83,7 +186,7 @@ jobs:
           $cache = "$env:GRADLE_USER_HOME\caches"
           Get-ChildItem "$cache\modules-2" -Recurse -Include *.lock,gc.properties -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
-          $inputs = @("$cache\modules-2")
+          $inputs = @("$cache\modules-2", "$env:GRADLE_USER_HOME\init.d")
           if (Test-Path offline-deps\build\offline-versions.txt) {
             Copy-Item offline-deps\build\offline-versions.txt D:\out\offline-versions.txt
             Copy-Item offline-deps\build\offline-versions.txt "$cache\offline-versions.txt"
