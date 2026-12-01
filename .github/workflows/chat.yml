@@ -1,0 +1,65 @@
+name: Chat build
+
+# Builds the chat project (chat/): the Android client APK and the PC server.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - chat/**
+      - .github/workflows/chat.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+
+      - name: Build client APK and server
+        working-directory: chat
+        run: gradle assembleDebug :server:distZip --stacktrace > ../chat-build.log 2>&1; code=$?; cat ../chat-build.log; exit $code
+
+      - name: Test the server with two clients
+        working-directory: chat
+        run: |
+          set -e
+          unzip -q server/build/distributions/chat-server.zip -d /tmp
+          /tmp/chat-server/bin/chat-server 5555 > /tmp/server.log 2>&1 &
+          sleep 3
+          # Two clients: alice sends a message, bob must receive it.
+          ( printf 'NICK bob\n'; sleep 3 ) | timeout 5 nc localhost 5555 > /tmp/bob.txt &
+          sleep 1
+          ( printf 'NICK alice\nMSG hello from alice\n'; sleep 1; printf 'QUIT\n' ) | timeout 5 nc localhost 5555 > /tmp/alice.txt || true
+          wait || true
+          echo "--- bob";   cat /tmp/bob.txt
+          echo "--- alice"; cat /tmp/alice.txt
+          echo "--- server"; cat /tmp/server.log
+          grep -q "MSG alice hello from alice" /tmp/bob.txt
+          echo "::notice title=Chat server test::OK: bob received alice's message"
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" chat-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=Chat build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chat-app-debug-apk
+          path: chat/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chat-server
+          path: chat/server/build/distributions/chat-server.zip
+          if-no-files-found: error
