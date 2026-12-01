@@ -1,0 +1,41 @@
+name: Notepad build
+
+# Builds the notepad project (notepad/): a text box saved/loaded with the system file dialogs.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - notepad/**
+      - .github/workflows/notepad.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+
+      - name: Build APK
+        working-directory: notepad
+        run: gradle assembleDebug --stacktrace > ../notepad-build.log 2>&1; code=$?; cat ../notepad-build.log; exit $code
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" notepad-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=Notepad build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notepad-debug-apk
+          path: notepad/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
