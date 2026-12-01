@@ -1,0 +1,41 @@
+name: Process Killer build
+
+# Builds the prockill project (prockill/): lists processes and kills the selected ones (root).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - prockill/**
+      - .github/workflows/prockill.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+
+      - name: Build APK
+        working-directory: prockill
+        run: gradle assembleDebug --stacktrace > ../prockill-build.log 2>&1; code=$?; cat ../prockill-build.log; exit $code
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" prockill-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=Process Killer build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prockill-debug-apk
+          path: prockill/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
