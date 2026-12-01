@@ -98,6 +98,7 @@ Add-Content "$Out\unityLibrary\build.gradle" @'
 
 android {
     buildFeatures { prefab true }
+    defaultConfig { externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_shared' } } }
     externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
 }
 
