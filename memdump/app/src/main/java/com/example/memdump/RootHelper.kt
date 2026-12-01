@@ -61,10 +61,10 @@ object RootHelper {
         val dirs = File("/proc").listFiles() ?: throw IOException("Cannot read /proc")
         for (dir in dirs) {
             val pid = dir.name.toIntOrNull() ?: continue
-            runCatching {
+            runCatching<String?> {
                 // cmdline holds the process name: the package name for apps (e.g. "com.game" or "com.game:remote").
                 val name = String(File(dir, "cmdline").readBytes()).substringBefore('\u0000').trim()
-                if (name.isEmpty()) return@runCatching  // kernel thread
+                if (name.isEmpty()) return@runCatching null  // kernel thread
                 var uid = -1
                 var rssKb = 0L
                 File(dir, "status").forEachLine { l ->
