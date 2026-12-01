@@ -198,6 +198,9 @@ jobs:
           foreach ($f in 'D:\v1.log','D:\v2.log','D:\v3.log') { Write-Output "===== $f"; Get-Content $f -Tail 40 }
           $fails = (Select-String -Path D:\v1.log, D:\v2.log -Pattern 'No cached version|Could not resolve|What went wrong' | Select-Object -First 15 | ForEach-Object { $_.Line.Trim() }) -join '%0A'
           Write-Output "::notice title=Offline verification::$($r -join ' ')%0A$fails"
+          # The offtest build fails on purpose; only the real checks decide the result.
+          if (($r -join ' ') -match 'offline=[1-9]|initd-offline=False') { exit 1 }
+          exit 0
 
       - name: Package
         shell: pwsh
