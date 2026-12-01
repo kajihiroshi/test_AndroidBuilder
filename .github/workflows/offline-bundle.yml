@@ -104,6 +104,11 @@ jobs:
           Start-Process D:\editor.exe -ArgumentList '/S','/D=D:\Unity' -Wait
           Start-Process D:\android.exe -ArgumentList '/S','/D=D:\Unity' -Wait
           Remove-Item D:\editor.exe, D:\android.exe
+          # Unity bundles Gradle 9.3.1 as libraries only (no bin\gradle.bat); use the
+          # identical official distribution to run it here.
+          curl.exe -sSfL -o D:\gradle-9.3.1-bin.zip https://services.gradle.org/distributions/gradle-9.3.1-bin.zip
+          Expand-Archive D:\gradle-9.3.1-bin.zip D:\
+          Get-ChildItem 'D:\Unity\Editor\Data\PlaybackEngines\AndroidPlayer\Tools\gradle\lib' -Filter 'gradle-launcher-*.jar' | ForEach-Object { "Unity bundles $($_.Name)" }
 
       - name: Build a Unity-style project with Unity's Gradle
         shell: pwsh
@@ -144,7 +149,7 @@ jobs:
           Write-Output "::notice title=Unity AndroidX in binaries::$(@($found) -join ', ')%0Aextras: $($extras.Count)"
           ./unity-offline/make-project.ps1 -Templates "$tools\GradleTemplates" -Out D:\unityproj `
             -SdkDir $env:OFFLINE_SDK -NdkDir D:\ndkroot\ndk\27.2.12479018 -Deps $deps -Extras $extras
-          & "$tools\gradle\bin\gradle.bat" -p D:\unityproj assembleDebug assembleRelease bundleRelease --no-daemon *> D:\unity-build.log
+          & D:\gradle-9.3.1\bin\gradle.bat -p D:\unityproj assembleDebug assembleRelease bundleRelease --no-daemon *> D:\unity-build.log
           $code = $LASTEXITCODE
           Get-Content D:\unity-build.log
           if ($code) {
@@ -155,7 +160,7 @@ jobs:
             Write-Output "::notice title=Unity build failed::$((($err -join "`n").Replace('%','%25')) -replace "`r?`n", '%0A')"
             exit $code
           }
-          & "$tools\gradle\bin\gradle.bat" -p D:\unityproj :unityLibrary:fetchExtras --no-daemon *> D:\extras.log
+          & D:\gradle-9.3.1\bin\gradle.bat -p D:\unityproj :unityLibrary:fetchExtras --no-daemon *> D:\extras.log
           Get-Content D:\extras.log
           $sum = (Select-String -Path D:\extras.log -Pattern 'fetchExtras:|FAILED' | Select-Object -First 20 | ForEach-Object { $_.Line.Trim() }) -join '%0A'
           Write-Output "::notice title=Unity extras::$sum"
@@ -170,7 +175,7 @@ jobs:
           ANDROID_SDK_ROOT: ${{ env.OFFLINE_SDK }}
         run: |
           $ErrorActionPreference = 'Continue'
-          $unityGradle = 'D:\Unity\Editor\Data\PlaybackEngines\AndroidPlayer\Tools\gradle\bin\gradle.bat'
+          $unityGradle = 'D:\gradle-9.3.1\bin\gradle.bat'
           New-Item -ItemType Directory -Force "$env:GRADLE_USER_HOME\init.d" | Out-Null
           Copy-Item unity-offline/offline.gradle "$env:GRADLE_USER_HOME\init.d\offline.gradle"
           $r = @()
