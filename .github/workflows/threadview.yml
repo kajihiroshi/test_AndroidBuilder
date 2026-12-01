@@ -1,0 +1,41 @@
+name: Thread Viewer build
+
+# Builds the threadview project (threadview/): lists a selected process's threads (root).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - threadview/**
+      - .github/workflows/threadview.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+
+      - name: Build APK
+        working-directory: threadview
+        run: gradle assembleDebug --stacktrace > ../threadview-build.log 2>&1; code=$?; cat ../threadview-build.log; exit $code
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" threadview-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=Thread Viewer build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: threadview-debug-apk
+          path: threadview/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
