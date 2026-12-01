@@ -11,6 +11,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -33,12 +34,15 @@ jobs:
           set -e
           unzip -q server/build/distributions/chat-server.zip -d /tmp
           /tmp/chat-server/bin/chat-server 5555 > /tmp/server.log 2>&1 &
+          server=$!
           sleep 3
           # Two clients: alice sends a message, bob must receive it.
           ( printf 'NICK bob\n'; sleep 3 ) | timeout 5 nc localhost 5555 > /tmp/bob.txt &
+          bob=$!
           sleep 1
           ( printf 'NICK alice\nMSG hello from alice\n'; sleep 1; printf 'QUIT\n' ) | timeout 5 nc localhost 5555 > /tmp/alice.txt || true
-          wait || true
+          wait $bob || true    # only the client: the server keeps running
+          kill $server || true
           echo "--- bob";   cat /tmp/bob.txt
           echo "--- alice"; cat /tmp/alice.txt
           echo "--- server"; cat /tmp/server.log
