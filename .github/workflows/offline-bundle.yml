@@ -144,8 +144,10 @@ jobs:
                     ($fp | ForEach-Object { "androidx.games:games-frame-pacing:$_" }) +
                     ($ac | ForEach-Object { "androidx.appcompat:appcompat:$_" }) +
                     ($cor | ForEach-Object { "androidx.core:core:$_" }) | Sort-Object -Unique
-          $deps = @('androidx.games:games-frame-pacing:2.1.2', "androidx.games:games-activity:$($ga[0])",
-                    "androidx.appcompat:appcompat:$($ac[0])", "androidx.core:core:$($cor[0])")
+          # The stand-in build itself uses versions that compile against API 36
+          # (newer androidx.core needs API 37); all versions above are still cached via extras.
+          $deps = @('androidx.games:games-frame-pacing:2.1.2', 'androidx.games:games-activity:4.0.0',
+                    'androidx.appcompat:appcompat:1.7.1', 'androidx.core:core:1.16.0')
           Write-Output "::notice title=Unity AndroidX in binaries::$(@($found) -join ', ')%0Aextras: $($extras.Count)"
           ./unity-offline/make-project.ps1 -Templates "$tools\GradleTemplates" -Out D:\unityproj `
             -SdkDir $env:OFFLINE_SDK -NdkDir D:\ndkroot\ndk\27.2.12479018 -Deps $deps -Extras $extras
