@@ -110,6 +110,11 @@ jobs:
         env:
           JAVA_HOME: ${{ steps.jdk17.outputs.path }}
         run: |
+          trap {
+            $m = "$($_.Exception.Message)`n$($_.InvocationInfo.PositionMessage)`n$($_.ScriptStackTrace)"
+            Write-Output "::notice title=Unity step exception::$(($m.Replace('%','%25')) -replace "`r?`n", '%0A')"
+            exit 1
+          }
           $tools = 'D:\Unity\Editor\Data\PlaybackEngines\AndroidPlayer\Tools'
           # 1. AndroidX coordinates written inside any Unity binary (e.g. GameActivity's deps).
           $rx = 'androidx\.[a-z0-9.]+:[a-z0-9-]+:[0-9][0-9A-Za-z.\-]*'
