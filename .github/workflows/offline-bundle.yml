@@ -139,8 +139,17 @@ jobs:
           Write-Output "::notice title=Unity AndroidX in binaries::$(@($found) -join ', ')%0Aextras: $($extras.Count)"
           ./unity-offline/make-project.ps1 -Templates "$tools\GradleTemplates" -Out D:\unityproj `
             -SdkDir $env:OFFLINE_SDK -NdkDir D:\ndkroot\ndk\27.2.12479018 -Deps $deps -Extras $extras
-          & "$tools\gradle\bin\gradle.bat" -p D:\unityproj assembleDebug assembleRelease bundleRelease --no-daemon --stacktrace
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$tools\gradle\bin\gradle.bat" -p D:\unityproj assembleDebug assembleRelease bundleRelease --no-daemon *> D:\unity-build.log
+          $code = $LASTEXITCODE
+          Get-Content D:\unity-build.log
+          if ($code) {
+            $lines = Get-Content D:\unity-build.log
+            $i = [array]::FindIndex([string[]]$lines, [Predicate[string]]{ param($l) $l -match 'What went wrong' })
+            $err = if ($i -ge 0) { $lines[$i..([math]::Min($i + 25, $lines.Count - 1))] } else { $lines | Select-Object -Last 30 }
+            $err += ($lines | Select-String -Pattern '^e: |error:|CMake Error|FAILURE' | Select-Object -First 10 | ForEach-Object { $_.Line })
+            Write-Output "::notice title=Unity build failed::$((($err -join "`n").Replace('%','%25')) -replace "`r?`n", '%0A')"
+            exit $code
+          }
           & "$tools\gradle\bin\gradle.bat" -p D:\unityproj :unityLibrary:fetchExtras --no-daemon *> D:\extras.log
           Get-Content D:\extras.log
           $sum = (Select-String -Path D:\extras.log -Pattern 'fetchExtras:|FAILED' | Select-Object -First 20 | ForEach-Object { $_.Line.Trim() }) -join '%0A'
