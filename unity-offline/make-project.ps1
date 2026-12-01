@@ -57,7 +57,8 @@ Expand-Template "$Templates\shared\common.gradle"        "$Out\shared\common.gra
 Expand-Template "$Templates\shared\keepUnitySymbols.gradle" "$Out\shared\keepUnitySymbols.gradle"
 
 Set-Content "$Out\extras.txt" ($Extras -join "`n") -Encoding utf8
-Set-Content "$Out\local.properties" "sdk.dir=$((& $fwd $SdkDir))`nndk.dir=$((& $fwd $NdkDir))" -Encoding utf8
+# Only sdk.dir: the NDK comes from ndkPath in the templates, as in Unity's exports.
+Set-Content "$Out\local.properties" "sdk.dir=$((& $fwd $SdkDir))" -Encoding utf8
 
 # unityLibrary: manifest, one Java class, proguard file.
 New-Item -ItemType Directory -Force "$Out\unityLibrary\libs", "$Out\unityLibrary\src\main\java\com\unity3d\player" | Out-Null
