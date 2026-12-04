@@ -1,0 +1,41 @@
+name: RootCheck build
+
+# Builds the rootcheck project (rootcheck/): an onboarding app that requests root (su) with consent.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - rootcheck/**
+      - .github/workflows/rootcheck.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+
+      - name: Build APK
+        working-directory: rootcheck
+        run: gradle assembleDebug --stacktrace > ../rootcheck-build.log 2>&1; code=$?; cat ../rootcheck-build.log; exit $code
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" rootcheck-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=RootCheck build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rootcheck-debug-apk
+          path: rootcheck/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
