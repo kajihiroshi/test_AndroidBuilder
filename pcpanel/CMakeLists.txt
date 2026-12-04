@@ -7,6 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # A Windows GUI app (uses wWinMain, not main).
 add_executable(pcpanel WIN32 src/main.cpp)
 
+# Build as Unicode so resource macros (IDC_ARROW, etc.) are the wide versions.
+target_compile_definitions(pcpanel PRIVATE UNICODE _UNICODE)
+
 if (MSVC)
     target_compile_options(pcpanel PRIVATE /W3 /EHsc /utf-8)
 endif()
