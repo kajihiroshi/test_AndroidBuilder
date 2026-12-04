@@ -1,0 +1,60 @@
+name: ScreenMirror build
+
+# Builds the screenmirror project: the Android app (app/) and the C++ PC viewer (pc/).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - screenmirror/**
+      - .github/workflows/screenmirror.yml
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+      - name: Build APK
+        working-directory: screenmirror
+        run: gradle assembleDebug --stacktrace > ../screenmirror-build.log 2>&1; code=$?; cat ../screenmirror-build.log; exit $code
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" screenmirror-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=ScreenMirror app build failed::$s"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenmirror-debug-apk
+          path: screenmirror/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  pc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S screenmirror/pc -B screenmirror/pc/build *>&1 | Tee-Object mirrorview-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build screenmirror/pc/build --config Release *>&1 | Tee-Object -Append mirrorview-build.log
+          exit $LASTEXITCODE
+      - name: Report build errors
+        if: failure()
+        shell: pwsh
+        run: |
+          $s = (Select-String -Path mirrorview-build.log -Pattern 'error|fatal|LNK' | Select-Object -First 30 | ForEach-Object { $_.Line }) -join "`n"
+          $s = $s.Replace('%', '%25').Replace("`n", '%0A')
+          Write-Output "::notice title=MirrorView PC build failed::$s"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirrorview-exe
+          path: screenmirror/pc/build/Release/mirrorview.exe
+          if-no-files-found: error
