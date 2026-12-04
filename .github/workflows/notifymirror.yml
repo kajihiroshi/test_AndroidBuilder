@@ -1,0 +1,60 @@
+name: NotifyMirror build
+
+# Builds the notifymirror project: the Android app (app/) and the C++ PC viewer (pc/).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - notifymirror/**
+      - .github/workflows/notifymirror.yml
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+      - name: Build APK
+        working-directory: notifymirror
+        run: gradle assembleDebug --stacktrace > ../notifymirror-build.log 2>&1; code=$?; cat ../notifymirror-build.log; exit $code
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" notifymirror-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=NotifyMirror app build failed::$s"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notifymirror-debug-apk
+          path: notifymirror/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  pc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S notifymirror/pc -B notifymirror/pc/build *>&1 | Tee-Object notifyview-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build notifymirror/pc/build --config Release *>&1 | Tee-Object -Append notifyview-build.log
+          exit $LASTEXITCODE
+      - name: Report build errors
+        if: failure()
+        shell: pwsh
+        run: |
+          $s = (Select-String -Path notifyview-build.log -Pattern 'error|fatal|LNK' | Select-Object -First 30 | ForEach-Object { $_.Line }) -join "`n"
+          $s = $s.Replace('%', '%25').Replace("`n", '%0A')
+          Write-Output "::notice title=NotifyView PC build failed::$s"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notifyview-exe
+          path: notifymirror/pc/build/Release/notifyview.exe
+          if-no-files-found: error
