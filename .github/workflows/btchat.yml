@@ -1,0 +1,41 @@
+name: BtChat build
+
+# Builds the btchat project (btchat/): Bluetooth RFCOMM chat between two phones (host/join).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - btchat/**
+      - .github/workflows/btchat.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+
+      - name: Build APK
+        working-directory: btchat
+        run: gradle assembleDebug --stacktrace > ../btchat-build.log 2>&1; code=$?; cat ../btchat-build.log; exit $code
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" btchat-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=BtChat build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: btchat-debug-apk
+          path: btchat/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
