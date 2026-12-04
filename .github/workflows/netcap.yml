@@ -1,0 +1,41 @@
+name: NetCap build
+
+# Builds the netcap project (netcap/): capture packets for all processes or one process (root).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - netcap/**
+      - .github/workflows/netcap.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+
+      - name: Build APK
+        working-directory: netcap
+        run: gradle assembleDebug --stacktrace > ../netcap-build.log 2>&1; code=$?; cat ../netcap-build.log; exit $code
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" netcap-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=NetCap build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netcap-debug-apk
+          path: netcap/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
