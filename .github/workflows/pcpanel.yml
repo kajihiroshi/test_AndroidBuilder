@@ -1,0 +1,37 @@
+name: PcPanel build
+
+# Builds the pcpanel project (pcpanel/): a native Win32 C++ control panel for the Android tools.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - pcpanel/**
+      - .github/workflows/pcpanel.yml
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S pcpanel -B pcpanel/build *>&1 | Tee-Object pcpanel-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build pcpanel/build --config Release *>&1 | Tee-Object -Append pcpanel-build.log
+          exit $LASTEXITCODE
+
+      - name: Report build errors
+        if: failure()
+        shell: pwsh
+        run: |
+          $s = (Select-String -Path pcpanel-build.log -Pattern 'error|fatal|LNK' | Select-Object -First 30 | ForEach-Object { $_.Line }) -join "`n"
+          $s = $s.Replace('%', '%25').Replace("`n", '%0A')
+          Write-Output "::notice title=PcPanel build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcpanel-exe
+          path: pcpanel/build/Release/pcpanel.exe
+          if-no-files-found: error
