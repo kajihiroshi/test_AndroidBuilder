@@ -5,6 +5,7 @@
 // No external libraries: Win32 + Winsock + WIC (windowscodecs, built into Windows) + GDI.
 
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX  // keep std::min/std::max (windows.h otherwise defines min/max macros)
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
