@@ -1,0 +1,41 @@
+name: AdbConfig build
+
+# Builds the adbconfig project (adbconfig/): configures adbd for a local (USB) or remote (Wi-Fi/TCP) connection.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - adbconfig/**
+      - .github/workflows/adbconfig.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+
+      - name: Build APK
+        working-directory: adbconfig
+        run: gradle assembleDebug --stacktrace > ../adbconfig-build.log 2>&1; code=$?; cat ../adbconfig-build.log; exit $code
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" adbconfig-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=AdbConfig build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adbconfig-debug-apk
+          path: adbconfig/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
