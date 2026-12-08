@@ -1,0 +1,42 @@
+name: QrScan build
+
+# Builds the qrscan project (qrscan/): scans 1D barcodes and 2D QR codes (camera + image) and
+# shows the decoded information. CameraX + ZXing.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - qrscan/**
+      - .github/workflows/qrscan.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.6.1
+
+      - name: Build APK
+        working-directory: qrscan
+        run: gradle assembleDebug --stacktrace > ../qrscan-build.log 2>&1; code=$?; cat ../qrscan-build.log; exit $code
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          s=$(grep -E "^e: |What went wrong|error:|FAILED" qrscan-build.log | head -30)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"
+          echo "::notice title=QrScan build failed::$s"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qrscan-debug-apk
+          path: qrscan/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
